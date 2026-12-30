@@ -10551,6 +10551,9 @@ const SQ = {
   waitSpots: [[111.2, 144.2], [112.9, 146.4], [114.5, 144.1], [116.2, 146.3], [113.9, 148.8], [111.6, 148.6]],
   gather: { x: 289.5, by: 199.2 },
   gatherSlots: [[0, 0], [1.4, 0.7], [-1.4, 0.7], [0.8, -1.4], [-0.8, -1.4], [0, 1.7]],
+  // v44b：去操场路上散开走（横向车道偏移 m，按 NPC 顺序分配；负数偏北/西，正数偏南/东）
+  laneOffsets: [-1.05, 1.35, -0.35, 0.8, -1.45, 0.3],
+  travelTalkGap: 4.2, travelTalkAt: -1e9,     // 路上说话：每人 10~18s，全员全局冷却 4.2~7s，防叠话
   STX: [ { sx0: 51.45, sx1: 56.10, xm: 53.775, xe: 54.94, xw: 52.62 }, { sx0: 91.15, sx1: 94.70, xm: 92.925, xe: 93.81, xw: 92.04 } ],
   playerTarget: { isPlayer: true },
 };
@@ -10690,15 +10693,33 @@ function sqBuildPlayPath(np) {
   const pts = [];
   pts.push([ws.x, ws.by]);
   pts.push([113.5, 145.0]);
+  // v44b：东门外绕开 UE_N 绿化带（x126.9..134.3, by143.9..157.2）——先沿绿化带北侧空档（by≈140.2）向东，再从东侧 x≈137.4 拐向南
   const common = [
-    [119.0, 144.9], [128.8, 144.6], [132.2, 146.8], [135.1, 152.0], [136.6, 157.2], [140.6, 162.6],
+    [119.0, 142.1], [124.8, 140.3], [130.2, 140.2], [135.8, 140.6], [137.4, 148.0], [137.4, 157.4], [140.6, 162.6],
     [146.0, 165.2], [160.0, 165.5], [178.0, 165.7], [198.0, 165.8], [216.0, 165.4], [226.0, 163.0],
     [234.0, 160.7], [243.5, 160.4], [253.0, 161.0], [259.5, 164.8], [264.5, 170.2], [270.5, 176.8],
     [276.5, 183.4], [282.0, 190.6], [286.0, 196.0],
   ];
   for (const p of common) pts.push([p[0], p[1]]);
   pts.push([SQ.gather.x + np.gatherSlot.x, SQ.gather.by + np.gatherSlot.by]);
-  return pts;
+  // v44b：出门后每人按各自“车道”横向错开 + 轻微左右游走，不再踩同一条线排成一列；
+  //       东门口窄段渐开、终点前收拢，保证不卡门框且能落回各自集合站位
+  const lane = SQ.laneOffsets[np.idx % SQ.laneOffsets.length] || 0;
+  const n = pts.length, out = [];
+  for (let i = 0; i < n; i++) {
+    const p = pts[i]; let w = 0;
+    if (i >= 2 && i < n - 1) {
+      w = (i === n - 2) ? 0.35 : (i === n - 3 ? 0.7 : 1);
+      w *= Math.max(0, Math.min(1, (p[0] - 119.5) / 4.5));     // 刚出东门不横向散开，过了广场再展开
+    }
+    if (w <= 0) { out.push([p[0], p[1]]); continue; }
+    const a = pts[Math.max(0, i - 1)], b = pts[Math.min(n - 1, i + 1)];
+    let tx = b[0] - a[0], tby = b[1] - a[1]; const tl = Math.hypot(tx, tby) || 1; tx /= tl; tby /= tl;
+    const nx = -tby, nby = tx;                                 // [x, by] 平面内垂直于行进方向
+    const d = (lane + 0.24 * Math.sin(np.idx * 2.1 + i * 1.7)) * w;
+    out.push([p[0] + nx * d, p[1] + nby * d]);
+  }
+  return out;
 }
 function sqAutoOpenDoors(w) {
   for (let i = 0; i < doors.length; i++) {
@@ -10937,12 +10958,14 @@ function sqStartAssembly() {
   if (!WINTER || !SQ.ready || SQ.started || SQ.phase === 'fight' || SQ.phase === 'starting') return;
   saveGameNow();                                    // v44：雪仗集合前存安全点（集合/开打中退出会回到这里）
   SQ.started = true;
+  SQ.travelTalkAt = -1e9;
   let n = 0;
   for (const np of SQ.npcs) {
     if (np.state === 'wait' && np.w) {
-      np.state = 'toPlay'; np.arrived = false; np.pi = 0; np.stuckT = 0;
-      np.startDelay = 0.28 * n + sqRnd() * 0.25;
-      np.chatT = 1.2 + sqRnd() * 3.0; np.lastChat = '';
+      np.state = 'toPlay'; np.arrived = false; np.pi = 0; np.stuckT = 0; np.snaps = 0;
+      np.startDelay = 0.25 + n * 0.42 + sqRnd() * 0.8;       // v44b：错峰起步（约 0.25~3.1s）
+      np.travelSpeed = 2.75 + sqRnd() * 0.5;                  // v44b：各自速度 2.75~3.25 m/s，队伍自然拉开
+      np.chatT = 1.2 + sqRnd() * 2.5; np.lastChat = '';
       np.path = sqBuildPlayPath(np); np.stairInfo = null; np.puffT = 0;
       n++;
     }
@@ -11008,10 +11031,19 @@ function sqUpdateToPlay(np, dt) {
   if (np.startDelay > 0) { np.startDelay -= dt; sqWaitFacingPlayer(w, dt, 0); sqIdlePose(w, dt); sqTickBubble(w, dt); sqSyncWEnt(w); return; }
   np.chatT = (np.chatT === undefined ? 1 : np.chatT) - dt;
   if (np.chatT <= 0) {
-    if (SQ.speakTravel) { const line = sqPickLine(SQ_TRAVEL_LINES, np.lastChat); np.lastChat = line; sqSayW(w, line, 3.0); }
-    np.chatT = 8 + sqRnd() * 7;                          // 每人约 8~15s 一句、同句不连续重复
+    // v44b：每人 10~18s 一句（原 8~15s 太密）；全员共用 4.2~7s 冷却防叠话；离玩家 22m 外不冒气泡
+    const pDist = Math.hypot(w.x - player.x, w.z - player.z);
+    const cdOk = uiTime - SQ.travelTalkAt >= SQ.travelTalkGap;
+    if (SQ.speakTravel && cdOk && pDist < 22) {
+      const line = sqPickLine(SQ_TRAVEL_LINES, np.lastChat); np.lastChat = line; sqSayW(w, line, 3.0);
+      SQ.travelTalkAt = uiTime; SQ.travelTalkGap = 4.2 + sqRnd() * 2.8;
+      np.chatT = 10 + sqRnd() * 8;
+    } else {
+      np.chatT = 0.9 + sqRnd() * 0.9;                    // 冷却中或离玩家太远：稍后重试
+    }
   }
-  const done = sqFollowPathAdvance(np, dt, 3.0);
+  const spd = np.travelSpeed || 3.0;
+  const done = sqFollowPathAdvance(np, dt, spd);
   sqAutoOpenDoors(w);
   if (done) {
     np.state = 'arrived'; np.arrived = true; w.sqState = 'arrived'; w.state = 'idle'; w.idleT = 1e9;
