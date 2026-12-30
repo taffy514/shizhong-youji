@@ -86,6 +86,10 @@
   .startBtn:not(:disabled):hover { transform: translateY(-3px); box-shadow: 0 10px 0 #e2902e, 0 18px 26px rgba(140, 80, 20, .32); filter: brightness(1.04); }
   .startBtn:not(:disabled):active { transform: translateY(3px); box-shadow: 0 3px 0 #e2902e, 0 8px 14px rgba(140, 80, 20, .3); }
   .startBtn:disabled { filter: grayscale(.3) brightness(.99); cursor: default; font-size: 22px; padding: 15px 40px 17px; color: #7a6142; box-shadow: 0 5px 0 #d8b98a, 0 10px 18px rgba(140, 80, 20, .18); }
+  #newGameBtn { position: relative; z-index: 2; display: block; margin: 16px auto 0; font-family: inherit; font-size: 18px; letter-spacing: 2px; color: #5c3a1a; padding: 6px 24px 7px; border-radius: 999px; border: 2px solid #fff; background: linear-gradient(180deg, #fff8e2, #ffe4ac); box-shadow: 0 3px 0 #d9a24e, 0 6px 12px rgba(140, 80, 20, .18); cursor: pointer; transition: transform .12s ease, filter .2s; }
+  #newGameBtn[hidden] { display: none; }
+  #newGameBtn:hover { transform: translateY(-2px); filter: brightness(1.03); }
+  #newGameBtn:active { transform: translateY(2px); box-shadow: 0 1px 0 #d9a24e; }
   .tip { position: relative; z-index: 2; margin: 16px 0 0; font-size: 15px; color: #97794c; letter-spacing: 1px; min-height: 20px; }
   #bar { position: relative; z-index: 2; width: 240px; height: 8px; margin: 12px auto 0; border-radius: 5px; background: rgba(160, 130, 80, .22); overflow: hidden; }
   #bar i { display: block; width: 0; height: 100%; border-radius: 5px; background: linear-gradient(90deg, #ffd257, #ff9f4a); transition: width .15s linear; }
@@ -367,6 +371,7 @@
     <h1 class="logo"><span>实</span><span>中</span><span>游</span><span>记</span></h1>
     <p class="sub">安阳市实验中学 · 校园漫游</p>
     <button id="startBtn" class="startBtn" disabled>正在加载校园模型…</button>
+    <button id="newGameBtn" type="button" hidden>新游戏</button>
     <button id="albumBtn" type="button" hidden><svg viewBox="0 0 32 32" aria-hidden="true"><rect x="3" y="6" width="26" height="20" rx="4" fill="#fffdf6" stroke="#e0a04a" stroke-width="2"/><rect x="7" y="10" width="18" height="12" rx="2" fill="#8ec9e8"/><path d="M7 22l5-6 4 4 3.5-3.5L25 22z" fill="#7cc062"/><circle cx="12.5" cy="13.5" r="1.8" fill="#ffe07a"/></svg><span>相册</span></button>
     <div id="bar"><i id="barFill"></i></div>
     <p id="tip" class="tip">正在加载校园模型…</p>
@@ -4386,7 +4391,7 @@ const hudEl = $id('hud'), staminaWrap = $id('staminaWrap'), staminaFill = $id('s
 const questPanel = $id('questPanel'), questTitleEl = $id('questTitle'), questTextEl = $id('questText');
 const interactHint = $id('interactHint'), interactKeyEl = $id('interactKey'), interactTextEl = $id('interactText');
 const dialogWrap = $id('dialogWrap'), dialogNameEl = $id('dialogName'), dialogTextEl = $id('dialogText'), optionListEl = $id('optionList');
-const toastEl = $id('toast'), dropHintEl = $id('dropHint'), startBtn = $id('startBtn');
+const toastEl = $id('toast'), dropHintEl = $id('dropHint'), startBtn = $id('startBtn'), newGameBtn = $id('newGameBtn');
 const lakeTipEl = $id('lakeTip'), qteWrapEl = $id('qteWrap'), qtePipsEl = $id('qtePips'), qteTitleEl = $id('qteTitle'), fadeEl = $id('fade');
 const viewfinderEl = $id('viewfinder'), vfTagEl = $id('vfTag'), flashEl = $id('flash'), photoBadgesEl = $id('photoBadges');   // v17：摄影任务 UI
 // v25：教室黑板自由涂画 UI
@@ -4451,6 +4456,7 @@ function albumUnlock(id) {
   if (!(id >= 1 && id <= ALBUM_PHOTOS.length)) return false;
   if (album.unlocked.has(id)) return false;
   album.unlocked.add(id);
+  requestSave(150);
   albumMemoryToast('你想起了一段记忆');
   if (album.open) albumRender();
   return true;
@@ -4579,6 +4585,7 @@ function podiumPhotoInteraction() {
       P.taken = true;
       if (P.group) P.group.visible = false;
       albumUnlock(8);
+      requestSave(50);
       try { sfxNoiseBurst(0.22, 0.08, 2600, 900); sfxBlip(620, 880, 0.14, 'sine', 0.05, 0.05); } catch (e) {}
     } };
 }
@@ -4587,10 +4594,293 @@ function podiumPhotoInteraction() {
 function setMenuLoading(p) { if (startBtn.disabled) startBtn.textContent = '正在加载校园模型… ' + p + '%'; }
 function onCampusReady() {
   startBtn.disabled = false;
-  startBtn.textContent = '开始游戏';
-  tip.textContent = '点击开始游戏，进入校园';
   try { if (physics.ready) physics.buildStaticColliders(); } catch (e) { console.warn('[rapier] static colliders failed', e); }
+  try { restoreGameIfAny(); } catch (e) { console.warn('[save] restore failed', e); }
+  refreshStartMenu();
+  if (_autoSaveIv) clearInterval(_autoSaveIv);
+  _autoSaveIv = setInterval(() => { if (_sessionActive && ready) saveGameNow(); }, 4000);
 }
+
+/* ================= v44：本地自动存档（localStorage · 夏/冬地图进度独立） =================
+   · 只保存稳定状态：玩家位置/朝向/视角、任务 1~5、值日、背包、相册、主席台照片、雪仗完成状态
+   · 跑步、篮球挑战、推石 QTE/滚落、擦黑板/扔垃圾动画、对话、拍照/运镜、蓄力/投掷物飞行期间绝不写入
+   · 关键节点立即存 + 每 4 秒自动存 + 切后台/关闭页面兜底；中途退出进行中的任务 → 读回任务开始前的安全存档
+   · 夏/冬两套地图各用一个存档 key，互不共用进度 */
+const SAVE_PREFIX = 'shizhong_youji_save_v44_';
+const SAVE_VERSION = 44;
+let _sessionActive = false, _restoredFromSave = false, _restoredToastShown = false;
+let _autoSaveIv = 0, _saveDebounceTimer = 0;
+let _pendingDutyWander = false, _pendingSnowQuestDone = false;
+
+function saveKey() { return SAVE_PREFIX + (WINTER ? 'winter' : 'summer'); }
+function hasSavedGame() { try { return !!localStorage.getItem(saveKey()); } catch (e) { return false; } }
+function clearSavedGame() { try { localStorage.removeItem(saveKey()); } catch (e) {} }
+function requestSave(delayMs) {
+  try { clearTimeout(_saveDebounceTimer); } catch (e) {}
+  _saveDebounceTimer = setTimeout(() => { try { saveGameNow(); } catch (e) {} }, Math.max(0, delayMs == null ? 120 : delayMs));
+}
+function _inventoryGive(item) {
+  let k = inventory.slots.indexOf(null);
+  if (k < 0) k = inventory.sel === 1 ? 1 : 0;
+  inventory.slots[k] = item;
+  return k;
+}
+function _stoneMakeSunk(s) {
+  s.state = 'sunk';
+  s.rrA = s.lr - (1.15 + 0.55 * s.a); s.yEnd = LAKE_WATER_Y - 0.55 * s.sy;
+  s.rrB = Math.max(2.0, s.lr - (5.4 + 0.6 * s.sy)); s.yFinal = lakeBedY(s.rrB - s.lr) + s.sy * 0.40;
+  const x = LAKE_CX + s.rrB * s.cosh, y = s.yFinal, z = -(LAKE_CY + s.rrB * s.sinh);
+  s.mesh.position.set(x, y, z);
+  const q = new THREE.Quaternion().setFromAxisAngle(s.tAxis, -2.85);
+  s.mesh.quaternion.copy(s.q0).premultiply(q);
+  s.mesh.customDepthMaterial = NO_SHADOW_DEPTH;
+  s.mesh.material.color.multiplyScalar(0.55).lerp(new THREE.Color(0x3f7f78), 0.35);
+  s.mesh.material.emissiveIntensity = 0.10;
+  if (WINTER) { try { spawnIceImpact(x, z, s.a, s.sy); } catch (e) {} }   // 复原冰面裂纹/冰窟窿
+  renderer.shadowMap.needsUpdate = true;
+}
+function isTransientBusy() {
+  if (!ready || !_sessionActive) return true;
+  if (dlg.active || photoCut.active || photoShot.active || dutyErase.active || dutyThrow.active || boardDraw.active || cutscene.active || (cutscene.armT && cutscene.armT > 0)) return true;
+  if (qte.active || race.state !== 'none') return true;              // 跑步整个流程（intro/count/run/outro/talk）
+  if (BBG.state === 'playing' || BBG.phase === 'end') return true;    // 篮球挑战中 / 赛后对话中
+  if (bbBalls.length > 0) return true;                                // 自由投篮：球在飞行/没回背包，先不存
+  if (throwSys.charging) return true;                                 // 蓄力中
+  if (book.state === 'thrown') return true;                           // 书正在物理飞行
+  if (physThrown.length > 0 || thrownItems.length > 0) return true;   // 任何投掷物还在飞/未落地
+  for (let i = 0; i < stones.length; i++) { const st = stones[i].state; if (st === 'qte' || st === 'falling') return true; }
+  if (SQ.phase === 'gather' || SQ.phase === 'starting' || SQ.phase === 'fight') return true;   // 雪仗集合/开打中
+  return false;
+}
+function collectSave() {
+  const inv = inventory.slots.map((it) => (it && ITEMS[it] && it !== 'snowball') ? it : null);
+  let sel = inventory.sel === 1 ? 1 : 0;
+  if (!inv[sel] && inv[1 - sel]) sel = 1 - sel;
+  const sunk = [];
+  for (let i = 0; i < stones.length; i++) if (stones[i].state === 'sunk') sunk.push(i);
+  const b = book.state;
+  const bookSnap = (b === 'world' || b === 'held' || b === 'gone')
+    ? { state: b, bx: +book.bx.toFixed(2), by: +book.by.toFixed(2), baseY: +book.baseY.toFixed(3), spot: book.spot, yaw: +bookWorld.rotation.y.toFixed(3) }
+    : { state: b, spot: book.spot };
+  let pw = null;
+  if (photoWorld.visible) {
+    pw = { x: +photoWorld.position.x.toFixed(2), y: +photoWorld.position.y.toFixed(3), z: +photoWorld.position.z.toFixed(2),
+      qx: +photoWorld.quaternion.x.toFixed(4), qy: +photoWorld.quaternion.y.toFixed(4), qz: +photoWorld.quaternion.z.toFixed(4), qw: +photoWorld.quaternion.w.toFixed(4),
+      baseY: +(photoWorld.userData.baseY || photoWorld.position.y).toFixed(3) };
+  }
+  return {
+    v: SAVE_VERSION, t: Date.now(), map: WINTER ? 'winter' : 'summer',
+    player: { x: +player.x.toFixed(2), z: +player.z.toFixed(2), y: +player.feetY.toFixed(3), yaw: +player.yaw.toFixed(3), pitch: +player.pitch.toFixed(3) },
+    stamina: Math.round(stamina.value),
+    quest: quest.state, book: bookSnap,
+    quest2: quest2.state, quest2Pushed: sunk.length, sunk,
+    quest3: quest3.state === 'done' ? 'done' : 'none',
+    quest4: quest4.state, photoDone: [!!photo.done[0], !!photo.done[1], !!photo.done[2]],
+    quest5: quest5.state, duty: { boardDone: !!duty.boardDone, trashDone: !!duty.trashDone, trashTaken: !!duty.trashTaken, eraserOnDesk: !!duty.eraserOnDesk },
+    bbg: BBG.state === 'done' ? 'done' : 'none',
+    inventory: inv, sel,
+    album: Array.from(album.unlocked),
+    podiumPhoto: !!PODIUM_PHOTO.taken,
+    photoWorld: pw,
+    sqDone: !!(typeof SQ !== 'undefined' && SQ.phase === 'done'),
+  };
+}
+function saveGameNow(force) {
+  try {
+    if (!force && isTransientBusy()) return false;
+    if (!ready) return false;
+    const s = collectSave();
+    localStorage.setItem(saveKey(), JSON.stringify(s));
+    window.__lastSaveTime = s.t;
+    return true;
+  } catch (e) { console.warn('[save] save failed', e); return false; }
+}
+function restoreGameIfAny() {
+  let s = null;
+  try { const raw = localStorage.getItem(saveKey()); if (raw) s = JSON.parse(raw); } catch (e) { s = null; }
+  if (!s || s.v !== SAVE_VERSION || s.map !== (WINTER ? 'winter' : 'summer')) return false;
+  _restoredFromSave = true;
+  // 1. 背包
+  const slots = [null, null];
+  if (Array.isArray(s.inventory)) for (let i = 0; i < 2; i++) { const it = s.inventory[i]; if (it && ITEMS[it] && it !== 'snowball') slots[i] = it; }
+  inventory.slots = slots; inventory.sel = s.sel === 1 ? 1 : 0;
+  if (!inventory.slots[inventory.sel] && inventory.slots[1 - inventory.sel]) inventory.sel = 1 - inventory.sel;
+  // 2. 玩家位置 / 视角
+  const P = s.player || {};
+  const px = +P.x, pz = +P.z, py = +P.y, pyaw = +P.yaw, ppitch = +P.pitch;
+  if (Number.isFinite(px) && Number.isFinite(pz) && Math.abs(px) < 2000 && Math.abs(pz) < 2000 && Number.isFinite(py)) {
+    player.x = px; player.z = pz; player.vy = 0;
+    player.yaw = Number.isFinite(pyaw) ? pyaw : 0;
+    player.pitch = Number.isFinite(ppitch) ? Math.max(-1.45, Math.min(1.45, ppitch)) : 0;
+    player.feetY = groundAt(px, pz, py);
+  } else {
+    player.x = 200.0; player.z = 6.6; player.yaw = 0; player.pitch = 0; player.vy = 0;
+    player.feetY = groundAt(player.x, player.z, 1.0);
+  }
+  grassCx = 1e9; grassCz = 1e9;
+  camera.position.set(player.x, player.feetY + EYE_H, player.z);
+  camera.rotation.set(player.pitch, player.yaw, 0, 'YXZ');
+  try { if (typeof updateShadowFocus === 'function') updateShadowFocus(); } catch (e) {}
+  stamina.value = Math.max(0, Math.min(100, Number.isFinite(+s.stamina) ? +s.stamina : 100)); stamina.exhausted = false;
+  // 3. 相册 / 主席台照片
+  album.unlocked.clear();
+  if (Array.isArray(s.album)) for (const id of s.album) { const n = +id; if (n >= 1 && n <= ALBUM_PHOTOS.length) album.unlocked.add(n); }
+  PODIUM_PHOTO.taken = !!s.podiumPhoto;
+  if (PODIUM_PHOTO.group) PODIUM_PHOTO.group.visible = !PODIUM_PHOTO.taken;
+  // 4. 任务1 帮同学找书
+  quest.state = (s.quest === 'accepted' || s.quest === 'done') ? s.quest : 'none';
+  book.state = 'hidden'; bookWorld.visible = false; bookHalo.visible = false;
+  if (quest.state === 'done') {
+    book.state = 'gone';
+  } else if (quest.state === 'accepted') {
+    const b = s.book || {};
+    if (b.state === 'world' && Number.isFinite(+b.bx) && Number.isFinite(+b.by)) {
+      book.spot = Number.isFinite(+b.spot) ? +b.spot : -1;
+      const gy = (Number.isFinite(+b.baseY) ? +b.baseY : 0.881) - 0.031;
+      placeBook(+b.bx, +b.by, gy, Number.isFinite(+b.yaw) ? +b.yaw : 0);
+      book.state = 'world';
+    } else if (b.state === 'held' && inventory.slots.includes('book')) {
+      book.state = 'held';
+    } else if (inventory.slots.includes('book')) {
+      book.state = 'held';
+    } else {
+      spawnBook();
+    }
+  } else {
+    for (let i = 0; i < 2; i++) if (inventory.slots[i] === 'book') inventory.slots[i] = null;
+  }
+  // 5. 任务2 推石头
+  quest2.state = (s.quest2 === 'push' || s.quest2 === 'done') ? s.quest2 : 'none';
+  let sunk = (quest2.state !== 'none' && Array.isArray(s.sunk)) ? s.sunk.filter((i) => Number.isInteger(i) && i >= 0 && i < stones.length) : [];
+  const seen = new Set();
+  for (const i of sunk) {
+    if (seen.has(i)) continue; seen.add(i);
+    try { _stoneMakeSunk(stones[i]); } catch (e) { console.warn('[save] stone restore failed', i, e); }
+  }
+  quest2.pushed = seen.size;
+  if (quest2.state === 'push' && seen.size >= stones.length) cutscene.armT = 1.0;   // 10 块已推完但没来得及过场 → 重新进入完成过场
+  // 6. 任务3 跑步（中途退出时存档本就跳过，保险起见 running 一律回滚 none）
+  quest3.state = s.quest3 === 'done' ? 'done' : 'none';
+  race.state = 'none';
+  // 7. 任务4 摄影
+  const q4 = s.quest4;
+  quest4.state = (q4 === 'accepted' || q4 === 'shot' || q4 === 'done') ? q4 : 'none';
+  const pd = Array.isArray(s.photoDone) ? s.photoDone : [false, false, false];
+  photo.done = [!!pd[0], !!pd[1], !!pd[2]];
+  photo.shots = [null, null, null];
+  if (quest4.state === 'none') photo.done = [false, false, false];
+  else {
+    const n = photo.done.filter(Boolean).length;
+    if (quest4.state === 'accepted' && n >= 3) quest4.state = 'shot';
+    if (quest4.state === 'shot' && n < 3) quest4.state = 'accepted';
+    if (quest4.state === 'done') photo.done = [true, true, true];
+  }
+  if (quest4.state === 'accepted' || quest4.state === 'shot') {
+    if (!inventory.slots.includes('camera')) _inventoryGive('camera');
+  } else {
+    for (let i = 0; i < 2; i++) if (inventory.slots[i] === 'camera') inventory.slots[i] = null;
+  }
+  photoBadgesEl.innerHTML = '';
+  if (quest4.state === 'accepted' || quest4.state === 'shot') {
+    for (let i = 0; i < 3; i++) if (photo.done[i]) { try { addPhotoBadge(photoSpots[i].name); } catch (e) {} }
+  }
+  board.photosShown = quest4.state === 'done' ? 3 : 0;
+  if (board.group) { try { drawBoard(); } catch (e) {} }
+  if (s.photoWorld && quest4.state === 'done') {
+    const w = s.photoWorld;
+    photoWorld.position.set(+w.x || 0, +w.y || 0, +w.z || 0);
+    photoWorld.quaternion.set(+w.qx || 0, +w.qy || 0, +w.qz || 0, Number.isFinite(+w.qw) ? +w.qw : 1);
+    photoWorld.userData.baseY = Number.isFinite(+w.baseY) ? +w.baseY : +w.y || 0;
+    photoWorld.visible = true;
+  } else photoWorld.visible = false;
+  // 8. 任务5 值日（擦黑板 / 丢垃圾）
+  quest5.state = (s.quest5 === 'accepted' || s.quest5 === 'done') ? s.quest5 : 'none';
+  const d = s.duty || {};
+  if (quest5.state === 'done') {
+    duty.boardDone = true; duty.trashDone = true; duty.trashTaken = true; duty.eraserOnDesk = false;
+  } else if (quest5.state === 'accepted') {
+    duty.boardDone = !!d.boardDone; duty.trashDone = !!d.trashDone; duty.trashTaken = !!(d.trashTaken || d.trashDone);
+    duty.eraserOnDesk = duty.boardDone ? false : (d.eraserOnDesk !== false);
+  } else {
+    duty.boardDone = false; duty.trashDone = false; duty.trashTaken = false; duty.eraserOnDesk = true;
+  }
+  if (quest5.state === 'none') {
+    placeEraserOnDesk(); trashBinBag.visible = true; throwBag.visible = false;
+    for (let i = 0; i < 2; i++) if (inventory.slots[i] === 'eraser' || inventory.slots[i] === 'trash') inventory.slots[i] = null;
+  } else {
+    if (duty.boardDone) chalkPlane.visible = false;
+    if (!duty.boardDone && inventory.slots.includes('eraser')) duty.eraserOnDesk = false;
+    if (!duty.boardDone && !inventory.slots.includes('eraser')) { placeEraserOnDesk(); duty.eraserOnDesk = true; }
+    if (duty.trashDone) {
+      trashBinBag.visible = false; throwBag.visible = false;
+      for (let i = 0; i < 2; i++) if (inventory.slots[i] === 'trash') inventory.slots[i] = null;
+    } else if (duty.trashTaken) {
+      trashBinBag.visible = false;
+      if (!inventory.slots.includes('trash')) _inventoryGive('trash');
+    } else {
+      trashBinBag.visible = true;
+    }
+    eraserWorld.visible = duty.eraserOnDesk;
+  }
+  _pendingDutyWander = quest5.state !== 'none';
+  if (_pendingDutyWander && dutyNpc.ready) { try { startDutyNpcWander(); _pendingDutyWander = false; } catch (e) {} }
+  // 9. 篮球挑战
+  BBG.state = s.bbg === 'done' ? 'done' : 'none';
+  BBG.phase = 'idle';
+  if (BBG.state === 'done' && !inventory.slots.includes('basketball')) _inventoryGive('basketball');   // 赢了篮球归玩家，防存档缺球
+  // 10. 冬季雪仗完成状态
+  if (WINTER && s.sqDone) {
+    _pendingSnowQuestDone = true;
+    if (SQ.ready) { SQ.phase = 'done'; SQ.started = true; _pendingSnowQuestDone = false; }
+  } else _pendingSnowQuestDone = false;
+  // 11. 刷新 UI / 当前任务提示
+  try { refreshTaskBar(); } catch (e) {}
+  try { updateStaminaUI(); } catch (e) {}
+  let panelSet = false;
+  try {
+    if (quest.state === 'accepted') {
+      const hasBook = inventory.slots.includes('book');
+      setQuestPanel('✦ 帮同学找书', hasBook ? '把《校园日记》带回给综合楼北边的同学' : '去西南小花园，在长椅上找到那本书'); panelSet = true;
+    } else if (quest2.state === 'push') {
+      showStonePanel(); panelSet = true;
+    } else if (quest4.state === 'accepted' || quest4.state === 'shot') {
+      setQuestPanel('✦ 纪念我的青春', photoPanelText()); panelSet = true;
+    } else if (quest5.state === 'accepted') {
+      setQuestPanel('✦ 陌生的天花板', '擦黑板 · 丢垃圾'); panelSet = true;
+    }
+    if (!panelSet) questPanel.classList.remove('show');
+    refreshPhotoBubble();
+  } catch (e) {}
+  renderer.shadowMap.needsUpdate = true;
+  console.log('[save] restored', saveKey(), 'quests', quest.state, quest2.state, quest3.state, quest4.state, quest5.state, BBG.state);
+  return true;
+}
+function refreshStartMenu() {
+  try {
+    if (hasSavedGame()) {
+      startBtn.textContent = '继续游戏';
+      newGameBtn.hidden = false;
+      tip.textContent = '检测到本地存档 · 点击继续上次的校园时光';
+    } else {
+      startBtn.textContent = '开始游戏';
+      newGameBtn.hidden = true;
+      tip.textContent = '点击开始游戏，进入校园';
+    }
+  } catch (e) {}
+}
+function startNewGame() {
+  if (!confirm('确定开始新游戏吗？当前地图的本地存档会被清除。')) return;
+  clearSavedGame();
+  try {
+    const u = new URL(location.href);
+    u.searchParams.set('winter', WINTER ? '1' : '0');
+    location.replace(u.toString());
+  } catch (e) { try { location.reload(); } catch (_) {} }
+}
+newGameBtn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); startNewGame(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && _sessionActive) saveGameNow(); });
+window.addEventListener('pagehide', () => { if (_sessionActive) saveGameNow(); });
+window.addEventListener('beforeunload', () => { if (_sessionActive) saveGameNow(); });
 
 /* ---------------- 体力（100 点：跑步 -5/s，走/停 +10/s；<15 屏幕渐暗；=0 最暗但只黑一点点） ---------------- */
 const stamina = { value: 100, max: 100, exhausted: false, _lastEx: 0 };
@@ -4926,6 +5216,7 @@ function acceptQuest() {
   setQuestPanel('✦ 帮同学找书', '去西南小花园，在长椅上找到那本书');
   spawnBook();
   toast('接取任务：帮同学找书');
+  requestSave(50);
 }
 function pickupBook() {
   if (book.state !== 'world') return;
@@ -4937,6 +5228,7 @@ function pickupBook() {
   toast('获得物品：校园日记');
   playPickupSfx();
   renderer.shadowMap.needsUpdate = true;
+  requestSave(50);
 }
 function dropItem() {
   if (dlg.active || qte.active || cutscene.active || photoShot.active || photoCut.active || dutyErase.active) return;
@@ -5012,6 +5304,7 @@ function completeQuest() {
   book.state = 'gone';
   setQuestPanel('✓ 任务完成', '帮同学找书 · 已完成', true, 5.0);
   toast('任务完成：帮同学找书');
+  requestSave(50);
 }
 function refreshTaskBar() {
   for (let i = 0; i < 2; i++) {
@@ -6454,10 +6747,12 @@ function startStonePushQuest() {
   showStonePanel();
   toast('接取任务：来明湖美化');
   albumUnlock(4);                                    // v39：接取推石头任务 → 解锁相册图四
+  requestSave(50);
 }
 function completeStoneQuest() {
   quest2.state = 'done';
   albumUnlock(5);                                    // v39：完成推石头任务 → 解锁相册图五
+  requestSave(50);
   setQuestPanel('✓ 任务完成', '来明湖美化 · 已完成', true, 5.0);
   toast('任务完成：来明湖美化');
   // NPC 从长椅走回环湖小路，继续绕圈
@@ -6873,6 +7168,7 @@ function updateLakeStones(dt) {
         showStonePanel();
         if (quest2.pushed >= stones.length) cutscene.armT = 1.0;        // 10 块全推完 → 稍停一下进入俯视运镜
         else toast(WINTER ? ('冰面砸穿啦！还剩 ' + (stones.length - quest2.pushed) + ' 块') : ('石头沉底啦！还剩 ' + (stones.length - quest2.pushed) + ' 块'));
+        requestSave(120);
       }
     }
   }
@@ -7062,6 +7358,7 @@ function startRaceTalk() {
 }
 function startRacePrep() {
   ensureAudio();
+  saveGameNow();                                    // v44：开跑前先存一份安全存档（跑步中途退出会回到这里）
   race.state = 'intro'; race.t = 0; race.placed = false; race.win = false;
   race.pProg = 0; race.nProg = 0; race.nS = 0; race.nSpeed = 4; race.nSpTarget = 4; race.nSpT = 0; race.pct = -1; race.cdShown = ''; race.goT = -1;
   quest3.state = 'running'; raceNpc.declined = false;
@@ -7118,6 +7415,7 @@ function finishRaceQuest(win) {
   setQuestPanel('✓ 任务完成', '跑步比赛 · 已完成', true, 5.0);
   toast(win ? '比赛胜利！' : '比赛结束，下次再加油！');
   console.log('[race] done win=' + !!win);
+  requestSave(80);
 }
 
 function updateRace(dt) {
@@ -7525,6 +7823,7 @@ function acceptPhotoQuest() {
   refreshPhotoBubble();
   toast('接取任务：纪念我的青春');
   playPickupSfx();
+  requestSave(50);
 }
 function pickupPhotoCard() {
   if (!photoWorld.visible) return;
@@ -7535,6 +7834,7 @@ function pickupPhotoCard() {
   refreshTaskBar();
   toast('获得物品：合影');
   playPickupSfx();
+  requestSave(50);
 }
 function completePhotoQuest() {
   quest4.state = 'done';
@@ -7549,6 +7849,7 @@ function completePhotoQuest() {
   refreshTaskBar();
   toast('任务完成：纪念我的青春 · 获得物品：合影');
   playPickupSfx();
+  requestSave(60);
 }
 
 /* —— 对话 —— */
@@ -7767,6 +8068,7 @@ function finishPhotoShot(i) {
     refreshPhotoBubble();
     toast('拍好啦：' + sp.name + '（还差 ' + (3 - n) + ' 张）');
   }
+  requestSave(120);
 }
 function updatePhotoShot(dt) {
   const S = photoShot;
@@ -7806,6 +8108,7 @@ function updatePhotoShot(dt) {
 /* —— 交差运镜：渐隐 → 切到宣传栏特写（三张照片一张张贴上去）→ 渐隐 → 回到玩家原来的位置 → 学姐致谢对话 —— */
 function startPhotoBoardCut() {
   if (photoCut.active || photoShot.active) return;
+  saveGameNow();                                    // v44：交差运镜前存安全点（运镜中途退出可重来）
   const C = photoCut;
   C.active = true; C.phase = 'out1'; C.t = 0; C.shown = 0;
   C.savedX = player.x; C.savedZ = player.z; C.savedYaw = player.yaw; C.savedPitch = player.pitch; C.savedFeetY = player.feetY;
@@ -9149,6 +9452,7 @@ function buildDutyNPC(template) {
   N.col = addDynCircle(N.x, N.z, 0.42, N.y);              // v29：动态圆（站岗时不动；对话后转游荡跟着他走，不在原位留空气墙）
   N.ready = true;
   console.log('[dutyNpc] ready at', N.x, -N.z, 'y', N.y.toFixed(2), 'scale', sc.toFixed(3));
+  if (_pendingDutyWander) { _pendingDutyWander = false; try { startDutyNpcWander(); } catch (e) {} }
 }
 /* v29：值日 NPC 对话完 → 变成游荡同学（和校园里 10 个游荡同学同一套 walk/idle + 蹦跳 + 随机短句气泡），
    速度 2.5 m/s（普通游荡同学 5 m/s），活动范围限在 3F 走廊这一层（maxY=9.8，不跨层） */
@@ -9228,6 +9532,7 @@ function acceptDutyQuest() {
   setQuestPanel('✦ 陌生的天花板', '擦黑板 · 丢垃圾');
   toast('接取任务：陌生的天花板');
   startDutyNpcWander();                             // v29：对话结束，值日同学变成游荡同学（2.5 m/s）
+  requestSave(60);
 }
 function checkDutyDone() {
   if (quest5.state !== 'accepted') return;
@@ -9236,6 +9541,7 @@ function checkDutyDone() {
   albumUnlock(3);                                    // v39：完成值日任务 → 解锁相册图三
   setQuestPanel('✓ 任务完成', '陌生的天花板 · 已完成', true, 5.0);
   toast('任务完成：陌生的天花板');
+  requestSave(80);
 }
 
 /* ---------- 互动动作 ---------- */
@@ -9249,6 +9555,7 @@ function pickupDutyEraser() {
   refreshTaskBar();
   toast('获得物品：黑板擦');
   playPickupSfx();
+  requestSave(60);
 }
 function putDutyEraserBack() {
   if (inventory.slots[inventory.sel] !== 'eraser') return;
@@ -9257,10 +9564,12 @@ function putDutyEraserBack() {
   refreshTaskBar();
   toast('已放下：黑板擦');
   playDropSfx();
+  requestSave(60);
 }
 function startDutyErase() {
   if (dutyErase.active || duty.boardDone || quest5.state !== 'accepted') return;
   if (inventory.slots[inventory.sel] !== 'eraser') return;
+  saveGameNow();                                    // v44：擦黑板动画前存安全点
   albumUnlock(2);                                    // v39：第一次与任意黑板互动（擦黑板）→ 解锁相册图二
   dutyErase.active = true; dutyErase.t = 0; dutyErase.swishT = 0;
   for (const k in keys) keys[k] = false;
@@ -9313,6 +9622,7 @@ function updateDutyErase(dt) {
     chalkPlane.visible = false;
     toast('黑板擦干净啦！');
     checkDutyDone();
+    requestSave(100);
   }
 }
 function pickupDutyTrash() {
@@ -9325,9 +9635,11 @@ function pickupDutyTrash() {
   refreshTaskBar();
   toast('获得物品：垃圾');
   playPickupSfx();
+  requestSave(60);
 }
 function throwDutyTrash() {
   if (inventory.slots[inventory.sel] !== 'trash' || duty.trashDone) return;
+  saveGameNow();                                    // v44：抛垃圾动画前存安全点
   inventory.slots[inventory.sel] = null;
   refreshTaskBar();
   duty.trashDone = true;
@@ -9352,6 +9664,7 @@ function updateDuty(dt) {
       throwBag.visible = false;
       toast('垃圾丢掉啦！');
       checkDutyDone();
+      requestSave(100);
     }
   }
   if (heldEraser.visible && !dutyErase.active) {        // 手持黑板擦归位 + 轻微呼吸
@@ -9612,9 +9925,16 @@ function enterGame() {
   ensureAudio();
   startBgm();                                            // v12：第一次点击开始 → 背景音乐响起（之后一直循环）
   started = true;
+  _sessionActive = true;
+  newGameBtn.hidden = true;
   overlay.classList.add('hidden');
   albumBtn.hidden = true;                                 // v39：相册入口只在 ESC 暂停菜单里出现
   document.body.classList.add('playing');
+  if (_restoredFromSave && !_restoredToastShown) {
+    _restoredToastShown = true;
+    toast('已继续上次的进度');
+  }
+  requestSave(900);
   if (renderer.domElement.requestPointerLock) {
     try { const p = renderer.domElement.requestPointerLock(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
   }
@@ -9626,9 +9946,11 @@ function showMenuAsPause() {
   overlay.classList.remove('hidden');
   document.body.classList.remove('playing');
   startBtn.textContent = '继续游戏';
+  newGameBtn.hidden = true;
   tip.textContent = '按 ESC 可随时回到这里～ 拖动滑块可调背景音乐音量';
   albumBtn.hidden = false;                                // v39：进入游戏后 ESC 暂停菜单显示「相册」入口
   albumClose();                                           // 暂停面板出现时相册一定处于收起状态
+  if (_sessionActive) saveGameNow();
 }
 overlay.addEventListener('click', enterGame);
 document.addEventListener('pointerlockchange', () => {
@@ -10324,6 +10646,7 @@ function buildSnowQuestNPCs() {
   SQ.npcs.push(pei);
   SQ.npcs.forEach((np, i) => { np.idx = i; np.waitSpot = { x: SQ.waitSpots[i][0], by: SQ.waitSpots[i][1] }; np.gatherSlot = { x: SQ.gatherSlots[i][0], by: SQ.gatherSlots[i][1] }; });
   SQ.ready = true;
+  if (_pendingSnowQuestDone) { _pendingSnowQuestDone = false; SQ.phase = 'done'; SQ.started = true; }
   console.log('[snowQuest] ready npcs=' + SQ.npcs.map((n) => n.name).join(','));
 }
 function sqPei() { for (const n of SQ.npcs) if (n.name === '裴') return n; return null; }
@@ -10612,6 +10935,7 @@ function sqWaitTalk(np) {
 }
 function sqStartAssembly() {
   if (!WINTER || !SQ.ready || SQ.started || SQ.phase === 'fight' || SQ.phase === 'starting') return;
+  saveGameNow();                                    // v44：雪仗集合前存安全点（集合/开打中退出会回到这里）
   SQ.started = true;
   let n = 0;
   for (const np of SQ.npcs) {
@@ -10839,6 +11163,7 @@ function sqEndFight(reason) {
   SQ.fighters = []; SQ.raceFighter = null; SQ.raceActive = false; SQ.racePending = false;
   SQ.phase = 'done';
   console.log('[snowQuest] END', reason || '', 'fighters', n, 'hits', SQ.hits, 'falls', SQ.falls, 'dodges', SQ.dodges, 'playerHits', SQ.playerHits);
+  requestSave(100);
 }
 
 /* ---------- 竞技场范围（操场外跑道外沿：直道 33.5 + 半圆 44） ---------- */
@@ -11723,6 +12048,7 @@ function bbAccept() {
   let idx = inventory.slots.indexOf('basketball');
   if (idx < 0) idx = inventory.slots.indexOf(null);
   if (idx < 0) { toast('先把背包腾个空位再来比（按 F 放下手里的东西）'); return; }
+  saveGameNow();                                    // v44：开赛前存安全点（比赛中退出会回到这里）
   bbBuildHoopColliders();
   bbEnsureNpc();
   BBG.state = 'playing'; BBG.playerScore = 0; BBG.npcScore = 0; BBG.turn = 0; BBG.tMatch = 0; BBG.tPhase = 0; BBG.panelT = 0;
@@ -11767,6 +12093,7 @@ function bbFinish(win, tie) {
     toast('再来一局吧！');
   }
   console.log('[bball] finish state=' + BBG.state + ' p=' + p + ' n=' + n);
+  requestSave(100);
 }
 /* 调试：直接让老师按指定结果投一球（不进入流程，探针用来验证物理命中率） */
 function bbDebugNpcShot(make) {
@@ -11858,6 +12185,10 @@ window.__game = {
   MYSTERY_SYM, mysterySymbolAimed, inspectMysterySymbol,                      // v33：4F 连廊神秘符号贴花 + 互动
   SQ, sqInteraction, sqOpenTalk, sqInvite, sqStartAssembly, sqBeginFight, sqEndFight, sqDebugSetRng, updateSnowQuest, sqHitFx, sqWaitTalk,   // v36：冬日雪仗
   album, albumUnlock, albumOpen, albumClose, albumRender, ALBUM_PHOTOS,   // v39：相册系统
+  saveGameNow, requestSave, restoreGameIfAny, clearSavedGame, isTransientBusy, collectSave,
+  get saveKey() { return saveKey(); },
+  get hasSavedGame() { return hasSavedGame(); },
+  get saveRaw() { try { return localStorage.getItem(saveKey()); } catch (e) { return null; } },
   PODIUM_PHOTO, podiumPhotoInteraction,                                    // v40j：主席台旧照片
   BBG, bbNpc, bbTalk: startBBTalk, bbAccept, bbFinish, bbTalkStep, bbDebugNpcShot, bbSpawnBall, bbComputeNpcVelocity, bbBalls, BB_RIM, BB_NPC_HIT, bbBuildHoopColliders,  // v40i：投篮挑战
   sqDownPath, sqFollowPath, sqInPlayground, sqPlayerHit, sqFighterHit, sqComplain, sqAutoOpenDoors, _sqPhysCollideHook,
